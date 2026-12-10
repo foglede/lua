@@ -33,7 +33,7 @@ enum RESERVED {
   TK_IDIV, TK_CONCAT, TK_DOTS, TK_EQ, TK_GE, TK_LE, TK_NE,
   TK_SHL, TK_SHR,
   TK_DBCOLON, TK_EOS,
-  TK_FLT, TK_INT, TK_NAME, TK_STRING
+  TK_FLT, TK_INT, TK_NAME, TK_STRING, TK_STRING_NEW
 };
 
 /* number of reserved words */
@@ -57,6 +57,7 @@ typedef struct Token {
    functions */
 typedef struct LexState {
   int current;  /* current character (charint) */
+  int luablockflag;  /* whether the lexer is inside a Lua block */
   int linenumber;  /* input line counter */
   int lastline;  /* line of last token 'consumed' */
   Token t;  /* current token */

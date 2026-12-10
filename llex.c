@@ -1,5 +1,5 @@
 /*
-** $Id: llex.c,v 2.96.1.1 2017/04/19 17:20:42 roberto Exp $
+** $Id: llex.c,v 2.96 2016/05/02 14:02:12 roberto Exp $
 ** Lexical Analyzer
 ** See Copyright Notice in lua.h
 */
@@ -26,14 +26,13 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "lzio.h"
-
-
+#include <stdio.h>
 
 #define next(ls) (ls->current = zgetc(ls->z))
 
 
 
-#define currIsNewline(ls)	(ls->current == '\n' || ls->current == '\r')
+#define currIsNewline(ls)    (ls->current == '\n' || ls->current == '\r')
 
 
 /* ORDER RESERVED */
@@ -244,12 +243,12 @@ static int read_numeral (LexState *ls, SemInfo *seminfo) {
 
 
 /*
-** reads a sequence '[=*[' or ']=*]', leaving the last bracket.
-** If sequence is well formed, return its number of '='s + 2; otherwise,
-** return 1 if there is no '='s or 0 otherwise (an unfinished '[==...').
+** skip a sequence '[=*[' or ']=*]'; if sequence is well formed, return
+** its number of '='s; otherwise, return a negative number (-1 iff there
+** are no '='s after initial bracket)
 */
-static size_t skip_sep (LexState *ls) {
-  size_t count = 0;
+static int skip_sep (LexState *ls) {
+  int count = 0;
   int s = ls->current;
   lua_assert(s == '[' || s == ']');
   save_and_next(ls);
@@ -257,14 +256,11 @@ static size_t skip_sep (LexState *ls) {
     save_and_next(ls);
     count++;
   }
-  return (ls->current == s) ? count + 2
-         : (count == 0) ? 1
-         : 0;
-
+  return (ls->current == s) ? count : (-count) - 1;
 }
 
 
-static void read_long_string (LexState *ls, SemInfo *seminfo, size_t sep) {
+static void read_long_string (LexState *ls, SemInfo *seminfo, int sep) {
   int line = ls->linenumber;  /* initial line (for error message) */
   save_and_next(ls);  /* skip 2nd '[' */
   if (currIsNewline(ls))  /* string starts with a newline? */
@@ -298,8 +294,8 @@ static void read_long_string (LexState *ls, SemInfo *seminfo, size_t sep) {
     }
   } endloop:
   if (seminfo)
-    seminfo->ts = luaX_newstring(ls, luaZ_buffer(ls->buff) + sep,
-                                     luaZ_bufflen(ls->buff) - 2 * sep);
+    seminfo->ts = luaX_newstring(ls, luaZ_buffer(ls->buff) + (2 + sep),
+                                     luaZ_bufflen(ls->buff) - 2*(2 + sep));
 }
 
 
@@ -428,10 +424,64 @@ static void read_string (LexState *ls, int del, SemInfo *seminfo) {
                                    luaZ_bufflen(ls->buff) - 2);
 }
 
+/*[newlua] read string to buffer until EOZ or del ,then save it to ts*/
+static void read_string_new(LexState *ls, int del, SemInfo *seminfo) {
+    while (ls->current != del) {
+        switch (ls->current) {
+        case EOZ:
+            goto over;  /* to avoid warnings */
+        
+        default:
+            save_and_next(ls);
+        }
+    }
+    
+    over:
+    seminfo->ts = luaX_newstring(ls, luaZ_buffer(ls->buff),
+        luaZ_bufflen(ls->buff));
+}
 
 static int llex (LexState *ls, SemInfo *seminfo) {
   luaZ_resetbuffer(ls->buff);
   for (;;) {
+    if (ls->luablockflag <= 0)
+    {
+        if ('<' == ls->current)
+        {
+            save_and_next(ls);//[newlua] next func read buf from the file ,if not, the buff perhaps is null **[TAG]**
+            //[newlua] check whether there is <!--lua
+            if (('!' == ls->current) && (strlen((ls->z)->p) >= strlen("--lua")) && (0 == strncmp((ls->z)->p, "--lua", strlen("--lua"))))
+            {
+                next(ls);
+                next(ls);
+                next(ls);
+                next(ls);
+                next(ls);
+                next(ls);                     //[newlua] skip !--lua
+                ls->luablockflag++;            //[newlua] in a lua block
+                luaZ_buffremove(ls->buff, 1);//[newlua] move [TAG] byte from the buffer
+                continue;
+            }
+            else if (EOZ == ls->current)
+            {
+                return TK_EOS;
+            }
+            else
+            {
+                read_string_new(ls, '<', seminfo);//[newlua] read buff until '<' to TS
+                return TK_STRING_NEW;
+            }
+        }
+        else if (EOZ == ls->current)
+        {
+            return TK_EOS;
+        }
+        else
+        {
+            read_string_new(ls, '<', seminfo);//[newlua] read buff until '<' to TS
+            return TK_STRING_NEW;
+        }
+    }
     switch (ls->current) {
       case '\n': case '\r': {  /* line breaks */
         inclinenumber(ls);
@@ -447,26 +497,33 @@ static int llex (LexState *ls, SemInfo *seminfo) {
         /* else is a comment */
         next(ls);
         if (ls->current == '[') {  /* long comment? */
-          size_t sep = skip_sep(ls);
+          int sep = skip_sep(ls);
           luaZ_resetbuffer(ls->buff);  /* 'skip_sep' may dirty the buffer */
-          if (sep >= 2) {
+          if (sep >= 0) {
             read_long_string(ls, NULL, sep);  /* skip long comment */
             luaZ_resetbuffer(ls->buff);  /* previous call may dirty the buff. */
             break;
           }
         }
+        else if (ls->current == '>')
+        {
+            ls->luablockflag -- ;//[newlua] out a lua block
+            next(ls);//skip '>'
+            continue;
+        }
+        
         /* else short comment */
         while (!currIsNewline(ls) && ls->current != EOZ)
           next(ls);  /* skip until end of line (or end of file) */
         break;
       }
       case '[': {  /* long string or simply '[' */
-        size_t sep = skip_sep(ls);
-        if (sep >= 2) {
+        int sep = skip_sep(ls);
+        if (sep >= 0) {
           read_long_string(ls, seminfo, sep);
           return TK_STRING;
         }
-        else if (sep == 0)  /* '[=...' missing second bracket */
+        else if (sep != -1)  /* '[=...' missing second bracket */
           lexerror(ls, "invalid long string delimiter", TK_STRING);
         return '[';
       }
